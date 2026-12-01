@@ -62,6 +62,7 @@ describe("groupcall pure helpers", () => {
     expect(q.get("baseUrl")).toBe("https://hs.test");
     expect(q.get("parentUrl")).toBe("https://app.linnet/index.html");
     expect(q.get("displayName")).toBe("Alice");
+    expect(q.get("lang")).toBe("en");
   });
   it("m.call widget content matches the Element CallWidget shape", () => {
     const c = buildCallWidgetContent(ALICE.userId, ROOM, SERVICE, { deviceId: "DEVABC", baseUrl: "https://hs.test" });
@@ -318,9 +319,49 @@ describe("widgetHost driver", () => {
     expect(ack.response.updated).toContain("org.matrix.msc2762.send.state_event:m.call.member#*");
     expect(ack.response.updated).not.toContain("town.robin.msc3846.turn_servers");
     expect(posted.filter((p) => p.action === "notify_capabilities").length).toBe(0);
-    const bs = posted.find((p) => p.action === "update_state" && (p.data as { type: string }).type === "m.call.member");
+    const bs = posted.find((p) => p.action === "update_state" && (p.data as { state: Array<{ type: string }> }).state?.some((e) => e.type === "m.call.member"));
     expect(bs).toBeTruthy();
-    expect(((bs as { data: { content: Record<string, unknown> } }).data.content["m.call.member"] as { member_id: string }).member_id).toBe("mem1");
+    const entry = (bs as { data: { state: Array<{ type: string; content: Record<string, unknown>; room_id: string }> } }).data.state.find((e) => e.type === "m.call.member")!;
+    expect((entry.content["m.call.member"] as { member_id: string }).member_id).toBe("mem1");
+    expect(entry.room_id).toBe(ROOM);
+  });
+
+  it("W25c host-driven negotiation: content_loaded triggers a capabilities request; the widget's reply grants + notifies + backfills", () => {
+    // matrix-widget-api 1.20's WidgetApi only emits "ready" after the HOST
+    // sends toWidget capabilities — element-call's matryoshka client awaits it,
+    // so a reactive-only host deadlocks the iframe on "Loading…" forever
+    // (Sean's 12-01 field report). Guard the full host-initiated round.
+    const members = [fakeMemberEvent("@bob:hs.test", "mem1", { "m.call.member": { member_id: "mem1" } })];
+    const { el, posted } = fakeIframe();
+    const { client } = fakeClient({ members });
+    const host = startWidgetHost({ client, roomId: ROOM, widgetId, iframe: el, origin: SERVICE });
+    ask({ posted }, "content_loaded", {});
+    const capsReq = posted.find((p) => p.action === "capabilities" && p.api === "toWidget");
+    expect(capsReq).toBeTruthy();
+    // widget's transport.reply echoes OUR envelope (api stays "toWidget")
+    window.dispatchEvent(
+      new MessageEvent("message", {
+        data: {
+          ...capsReq,
+          response: { capabilities: ["m.always_on_screen", "org.matrix.msc2762.send.state_event:m.call.member#*", "town.robin.msc3846.turn_servers"] },
+        },
+        origin: SERVICE,
+      }),
+    );
+    const notify = posted.find((p) => p.action === "notify_capabilities");
+    expect(notify).toBeTruthy();
+    const approved = (notify as unknown as { data: { approved: string[] } }).data.approved;
+    expect(approved).toContain("m.always_on_screen");
+    expect(approved).toContain("org.matrix.msc2762.send.state_event:m.call.member#*");
+    expect(approved).not.toContain("town.robin.msc3846.turn_servers");
+    const bs = posted.find((p) => p.action === "update_state" && (p.data as { state: Array<{ type: string }> }).state?.length);
+    expect(bs).toBeTruthy();
+    expect((bs as { data: { state: Array<{ room_id: string }> } }).data.state[0].room_id).toBe(ROOM);
+    // a second content_loaded must not re-trigger negotiation (widget only answers once)
+    const before = posted.filter((p) => p.action === "capabilities").length;
+    ask({ posted }, "content_loaded", {});
+    expect(posted.filter((p) => p.action === "capabilities").length).toBe(before);
+    host.stop();
   });
 
   it("relays send_event state writes (m.call.member join) and echoes the requestId", () => {
@@ -391,9 +432,9 @@ describe("widgetHost driver", () => {
     startWidgetHost({ client, roomId: ROOM, widgetId, iframe: el, origin: SERVICE });
     expect(stateHandlers).toHaveLength(1);
     stateHandlers[0]!(fakeMemberEvent("@bob:hs.test", "mem1", {}), { roomId: ROOM });
-    const push = posted.find((p) => p.action === "update_state") as { data: { content: unknown; state_key: string } };
-    expect(push.data.state_key).toBe("mem1");
-    expect(push.data.content).toEqual({});
+    const push = posted.find((p) => p.action === "update_state") as { data: { state: Array<{ content: unknown; state_key: string }> } };
+    expect(push.data.state[0].state_key).toBe("mem1");
+    expect(push.data.state[0].content).toEqual({});
   });
 
   it("relays send_to_device", () => {

@@ -552,10 +552,20 @@ button.section-toggle {
   padding: 10px 12px;
   box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
 }
+/* W25d (Sean): the group-call banner fills the room pane — the old
+   420px bottom card clipped the Element Call page (join UI, member
+   grid and controls were cut off). The iframe now takes the whole
+   remaining height; header stays pinned on top. The width/aspect
+   resets undo the W14d 1:1 mini-stage rule (same .call-stage class). */
+.call-stage:has(.ec-frame) {
+  inset: 12px;
+  width: auto;
+  aspect-ratio: auto;
+}
 .call-stage > header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .call-stage .stage-title { font-weight: 600; }
 .call-stage .stage-leave { padding: 2px 10px; border: 1px solid var(--border); border-radius: 8px; background: transparent; color: inherit; cursor: pointer; }
-.call-stage .ec-frame { width: 100%; height: 420px; border: 0; border-radius: 8px; background: #000; }
+.call-stage .ec-frame { width: 100%; flex: 1; min-height: 380px; height: auto; border: 0; border-radius: 8px; background: #000; }
 .roomview { position: relative; }
 
 

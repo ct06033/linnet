@@ -13,10 +13,10 @@
  *  - Widget discovery in the room is spec'd via m.widget state events; the
  *    conference id is "<roomId>$<componentId>" (Element convention).
  *
- * NOTE (honesty, per Sean's policy): the widget-URL query params follow the
- * Element Web CallWidget convention; the live handshake with a loaded
- * call.nervweb.com iframe is phase 2b — it cannot run until the DirectNic
- * CNAME + LE cert from the Part-1 infra land.
+ * NOTE: the widget-URL query params follow the Element Web CallWidget
+ * convention PLUS the identity params (userId/deviceId/baseUrl/parentUrl)
+ * the deployed EC v1.x bundle requires to enable its WidgetApi (W25, live
+ * proven against call.nervweb.com 2026-12-01).
  */
 import type { MatrixClient } from "matrix-js-sdk";
 
@@ -70,14 +70,37 @@ export function conferenceIdFor(roomId: string): string {
   return widgetIdFor(roomId);
 }
 
-export function callWidgetUrl(serviceUrl: string, roomId: string): string {
+export interface WidgetIdentity {
+  /** Our full user id — Element Call enables its WidgetApi only when present. */
+  userId: string;
+  /** Device id of THIS session (EC: "Device ID must be supplied" otherwise). */
+  deviceId: string;
+  /** Homeserver base URL (EC: "Base URL must be supplied" otherwise). */
+  baseUrl: string;
+  /** Host page URL; EC derives the parent origin from it (new URL(parentUrl).origin). */
+  parentUrl?: string;
+  displayName?: string;
+}
+
+export function callWidgetUrl(serviceUrl: string, roomId: string, ident: WidgetIdentity): string {
   const base = serviceUrl.endsWith("/") ? serviceUrl.slice(0, -1) : serviceUrl;
   const widgetId = widgetIdFor(roomId);
+  // W25: the deployed Element Call (v1.x bundle) silently skips its entire
+  // widget layer unless the embed URL carries userId+deviceId+baseUrl (it
+  // logs "Continuing without the widget API: User ID must be supplied" and
+  // postMessages NOTHING — which is what the stage watchdog surfaced as
+  // "call service unreachable"). Verified live 2026-12-01: with these params
+  // the iframe sends supported_api_versions + content_loaded immediately.
   const q = new URLSearchParams({
     conferenceId: conferenceIdFor(roomId),
     roomId,
     widgetId,
+    userId: ident.userId,
+    deviceId: ident.deviceId,
+    baseUrl: ident.baseUrl,
   });
+  if (ident.parentUrl) q.set("parentUrl", ident.parentUrl);
+  if (ident.displayName) q.set("displayName", ident.displayName);
   return `${base}/?${q.toString()}`;
 }
 
@@ -90,13 +113,18 @@ export interface CallWidgetContent {
   data: Record<string, unknown>;
 }
 
-export function buildCallWidgetContent(userId: string, roomId: string, serviceUrl: string): CallWidgetContent {
+export function buildCallWidgetContent(
+  userId: string,
+  roomId: string,
+  serviceUrl: string,
+  ident: Omit<WidgetIdentity, "userId">,
+): CallWidgetContent {
   return {
     id: widgetIdFor(roomId),
     creatorUserId: userId,
     name: "Group call",
     type: "call",
-    url: callWidgetUrl(serviceUrl, roomId),
+    url: callWidgetUrl(serviceUrl, roomId, { ...ident, userId }),
     data: {},
   };
 }
@@ -120,6 +148,23 @@ export function existingWidget(client: MatrixClient, roomId: string): CallWidget
   return cached && cached.type === "call" && cached.url ? cached : null;
 }
 
+/** Identity pieces the Element Call embed needs, read off a live client. */
+export function widgetIdentityFor(client: MatrixClient): WidgetIdentity {
+  const userId = client.getUserId() ?? "";
+  const deviceId = typeof client.getDeviceId === "function" ? client.getDeviceId() : client.deviceId;
+  const me = userId ? client.getUser?.(userId) : undefined;
+  return {
+    userId,
+    deviceId: deviceId ?? "",
+    baseUrl: client.getHomeserverUrl(),
+    // location.href beats origin here: packaged Electron serves the renderer
+    // from file:// where URL.origin serializes to the unparseable string
+    // "null", while href always parses and its .origin resolves correctly.
+    parentUrl: typeof window !== "undefined" ? window.location.href : undefined,
+    displayName: me?.displayName ?? undefined,
+  };
+}
+
 /** Discover transport + create (or reuse) the m.call widget. Readable errors. */
 export async function ensureCallWidget(client: MatrixClient, roomId: string): Promise<ActiveCallWidget> {
   const transports = await fetchLivekitTransports(client);
@@ -128,9 +173,12 @@ export async function ensureCallWidget(client: MatrixClient, roomId: string): Pr
   const serviceUrl = transports[0]!.livekit_service_url;
   const me = client.getUserId();
   if (!me) throw new Error("not logged in");
+  const content = buildCallWidgetContent(me, roomId, serviceUrl, widgetIdentityFor(client));
+  // Reuse only when the stored URL is byte-identical. W25: old builds wrote
+  // URLs without the userId/deviceId/baseUrl params Element Call requires —
+  // a mismatch means a stale widget; re-PUT so the iframe can boot.
   const found = existingWidget(client, roomId);
-  if (found && found.creatorUserId === me) return { ...found, serviceUrl };
-  const content = buildCallWidgetContent(me, roomId, serviceUrl);
+  if (found && found.creatorUserId === me && found.url === content.url) return { ...found, serviceUrl };
   // m.widget is not in js-sdk 45's EventType enum (W5b lesson) — untyped call.
   await (client.sendStateEvent as unknown as (roomId: string, type: string, content: object, key: string) => Promise<{ event_id: string }>)(
     roomId,

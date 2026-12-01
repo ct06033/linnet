@@ -160,6 +160,24 @@ main.roomview { display: flex; flex-direction: column; height: 100%; min-height:
 .row.head { margin-top: 10px; }
 .row .who { display: flex; gap: 8px; align-items: baseline; margin-bottom: 2px; }
 .row .content { flex: 1; min-width: 0; }
+/* W25b (Sean): timeline rows use a FIXED avatar gutter so continuation
+   messages from the same sender line up with the first message's text.
+   The old side-by-side [who|content] made the content column start at a
+   sender-name-dependent x, and non-head rows (no .who) fell to the left
+   edge. Col 1 = avatar gutter, col 2 = text column for EVERY row. */
+.roomview .row {
+  display: grid; grid-template-columns: 26px minmax(0, 1fr);
+  column-gap: 10px; align-items: start;
+  padding: 0 8px; min-height: 22px;
+}
+.roomview .row .who { grid-column: 1 / -1; margin-bottom: 1px; }
+.roomview .row .content { grid-column: 2; }
+.roomview .row.system .content { grid-column: 1 / -1; }
+.roomview .row.head { margin-top: 12px; }
+/* consecutive messages from the same sender sit tight; grouping does the
+   separation (head margin-top), not per-row padding */
+.roomview .row:not(.head) { margin-top: 0; }
+.roomview .row .msg-body { margin: 0; }
 .row.system .content { opacity: .65; font-size: 12.5px; }
 .avatar { width: 26px; height: 26px; border-radius: 8px; background: var(--accent, #4f6bed); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; }
 .who time { font-size: 11px; opacity: .55; margin-left: 6px; }
@@ -199,7 +217,7 @@ main.roomview { display: flex; flex-direction: column; height: 100%; min-height:
 /* W12 item 10: own messages read as accent-derived bubbles, visibly distinct
    from others in both themes, without disturbing reactions/replies/edits. */
 :root { --own-bubble: color-mix(in srgb, var(--accent) 13%, var(--bg)); --own-bubble-line: color-mix(in srgb, var(--accent) 30%, transparent); }
-.roomview .row.mine .content { background: var(--own-bubble); border: 1px solid var(--own-bubble-line); border-radius: 12px; padding: 4px 10px; max-width: min(78%, 68ch); margin-left: auto; }
+.roomview .row.mine .content { background: var(--own-bubble); border: 1px solid var(--own-bubble-line); border-radius: 12px; padding: 4px 10px; max-width: min(78%, 68ch); margin-left: auto; justify-self: end; }
 .roomview .row.mine { align-items: flex-start; }
 .roomview .row.mine .actions { right: 8px; }
 
@@ -369,9 +387,12 @@ button.section-toggle {
 /* items 4/11/13 row bits */
 .roomlist .row { align-items: center; }
 .roomlist .row .row-avatar { flex: none; border-radius: 7px; }
-.roomlist .row .name { flex: 0 1 auto; min-width: 0; }
+.roomlist .row .name { flex: 0 1 auto; min-width: 0; max-width: 55%; }
 .roomlist .row .row-topic {
-  flex: 1 1 auto; min-width: 0; font-size: 11.5px; color: var(--fg-dim); opacity: .8;
+  /* W25b (Sean item 3): the NAME wins. Basis 0 (not auto) so the topic only
+     claims leftover space and ellipsizes first; previously flex-basis auto
+     let a long topic cut the name even with room left in the row. */
+  flex: 1 1 0; min-width: 0; font-size: 11.5px; color: var(--fg-dim); opacity: .8;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .member-count { flex: none; font-size: 11px; color: var(--fg-dim); white-space: nowrap; }

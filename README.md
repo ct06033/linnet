@@ -4,6 +4,18 @@ A Matrix chat client that sits **between [Element](https://element.io) and [Cinn
 calmer than Element, more capable than Cinny. Desktop-first for **Windows and Linux**, built as a
 vanilla TypeScript renderer inside an Electron shell.
 
+> **v0.2.6** is the group-call release: **group calls now actually connect from
+> the app**. The call service was healthy all along — the embedded Element Call
+> silently refused to start its widget API unless the embed URL carries your
+> user id, device id and homeserver, so Linnet's watchdog mis-reported it as
+> "unreachable". Those identity params are now passed, and rooms holding an
+> older, param-less call widget heal themselves on the first join attempt.
+> The chat layout got three fixes along the way: consecutive messages from one
+> person now line up in a single text column (they used to jump to the left
+> edge), message groups sit tighter, and in the room list the **name** wins
+> over the topic — the topic ellipsizes first, so names are never cut off
+> while there's still room.
+
 > **v0.2.5** is the encryption unlock release — for everyone whose account already
 > existed before Linnet. The recovery-key screen now decrypts **every copy** of your
 > secrets, not just the first one: accounts that went through key or passphrase changes
@@ -55,9 +67,9 @@ Grab an installer from the [latest release](https://github.com/ct06033/linnet/re
 
 | Platform | File | Install |
 |---|---|---|
-| Windows 10/11 x64 | `Linnet-0.2.5-win-x64.exe` | NSIS installer (per-user, choose folder) |
-| Debian/Ubuntu x64 | `Linnet-0.2.5-linux-amd64.deb` | `sudo apt install ./Linnet-0.2.5-linux-amd64.deb` |
-| Any Linux x64 | `Linnet-0.2.5-linux-x86_64.AppImage` | `chmod +x`, run |
+| Windows 10/11 x64 | `Linnet-0.2.6-win-x64.exe` | NSIS installer (per-user, choose folder) |
+| Debian/Ubuntu x64 | `Linnet-0.2.6-linux-amd64.deb` | `sudo apt install ./Linnet-0.2.6-linux-amd64.deb` |
+| Any Linux x64 | `Linnet-0.2.6-linux-x86_64.AppImage` | `chmod +x`, run |
 
 ## What's in (MVP)
 

@@ -6,7 +6,7 @@
  */
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { MatrixClient } from "matrix-js-sdk";
-import { ClientEvent } from "matrix-js-sdk";
+import { ClientEvent, MatrixEvent } from "matrix-js-sdk";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createClientSession,
@@ -38,15 +38,33 @@ describe("groupcall pure helpers", () => {
     expect(conferenceIdFor(ROOM)).toBe(widgetIdFor(ROOM));
   });
   it("widget URL carries conferenceId/roomId/widgetId on the transport origin", () => {
-    const url = callWidgetUrl(`${SERVICE}/`, ROOM);
+    const url = callWidgetUrl(`${SERVICE}/`, ROOM, { userId: ALICE.userId, deviceId: "DEVABC", baseUrl: "https://hs.test" });
     expect(url.startsWith(`${SERVICE}/?`)).toBe(true);
     const q = new URLSearchParams(url.split("?")[1] ?? "");
     expect(q.get("conferenceId")).toBe(widgetIdFor(ROOM));
     expect(q.get("roomId")).toBe(ROOM);
     expect(q.get("widgetId")).toBe(widgetIdFor(ROOM));
   });
+  it("W25: widget URL carries the identity Element Call requires to enable its WidgetApi", () => {
+    // The deployed EC bundle (xke/initBeforeReact) bails out of the widget
+    // layer — silently, zero postMessages — unless userId+deviceId+baseUrl
+    // are query params. Live-proven 2026-12-01 against call.nervweb.com.
+    const url = callWidgetUrl(SERVICE, ROOM, {
+      userId: ALICE.userId,
+      deviceId: "DEVABC",
+      baseUrl: "https://hs.test",
+      parentUrl: "https://app.linnet/index.html",
+      displayName: "Alice",
+    });
+    const q = new URLSearchParams(url.split("?")[1] ?? "");
+    expect(q.get("userId")).toBe(ALICE.userId);
+    expect(q.get("deviceId")).toBe("DEVABC");
+    expect(q.get("baseUrl")).toBe("https://hs.test");
+    expect(q.get("parentUrl")).toBe("https://app.linnet/index.html");
+    expect(q.get("displayName")).toBe("Alice");
+  });
   it("m.call widget content matches the Element CallWidget shape", () => {
-    const c = buildCallWidgetContent(ALICE.userId, ROOM, SERVICE);
+    const c = buildCallWidgetContent(ALICE.userId, ROOM, SERVICE, { deviceId: "DEVABC", baseUrl: "https://hs.test" });
     expect(c).toMatchObject({
       id: widgetIdFor(ROOM),
       creatorUserId: ALICE.userId,
@@ -109,6 +127,36 @@ describe("transport discovery + widget lifecycle over fake HS", () => {
     await ensureCallWidget(alice, ROOM);
     const after = ctl.calls.filter((c) => c.method === "PUT" && c.path.includes("/state/m.widget/")).length;
     expect(after).toBe(before);
+  });
+
+  it("W25 self-heal: a stale widget URL (no identity params) is re-PUT, not reused", async () => {
+    // Pre-W25 builds wrote ?conferenceId&roomId&widgetId only — the deployed
+    // EC ignores that and never handshakes. ensureCallWidget must detect the
+    // mismatch and overwrite the state event with the identity-carrying URL.
+    const room = alice.getRoom(ROOM);
+    expect(room).toBeTruthy();
+    const staleUrl = `${SERVICE}/?conferenceId=${encodeURIComponent(widgetIdFor(ROOM))}&roomId=${encodeURIComponent(ROOM)}&widgetId=${encodeURIComponent(widgetIdFor(ROOM))}`;
+    room!.currentState.setStateEvents([
+      new MatrixEvent({
+        type: "m.widget",
+        state_key: widgetIdFor(ROOM),
+        sender: ALICE.userId,
+        room_id: ROOM,
+        content: {
+          id: widgetIdFor(ROOM),
+          creatorUserId: ALICE.userId,
+          name: "Group call",
+          type: "call",
+          url: staleUrl,
+          data: {},
+        },
+      }),
+    ]);
+    const putsBefore = ctl.calls.filter((c) => c.method === "PUT" && c.path.includes("/state/m.widget/")).length;
+    const w = await ensureCallWidget(alice, ROOM);
+    const putsAfter = ctl.calls.filter((c) => c.method === "PUT" && c.path.includes("/state/m.widget/")).length;
+    expect(putsAfter).toBe(putsBefore + 1);
+    expect(new URLSearchParams(w.url.split("?")[1] ?? "").get("userId")).toBe(ALICE.userId);
   });
 
   it("removeCallWidget tombstones with empty content", async () => {

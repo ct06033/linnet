@@ -387,7 +387,7 @@ button.section-toggle {
 /* items 4/11/13 row bits */
 .roomlist .row { align-items: center; }
 .roomlist .row .row-avatar { flex: none; border-radius: 7px; }
-.roomlist .row .name { flex: 0 1 auto; min-width: 0; }
+.roomlist .row .name { flex: 0 1 auto; min-width: 0; max-width: 55%; }
 .roomlist .row .row-topic {
   /* W25b (Sean item 3): the NAME wins. Basis 0 (not auto) so the topic only
      claims leftover space and ellipsizes first; previously flex-basis auto

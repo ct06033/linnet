@@ -101,6 +101,10 @@ export function callWidgetUrl(serviceUrl: string, roomId: string, ident: WidgetI
   });
   if (ident.parentUrl) q.set("parentUrl", ident.parentUrl);
   if (ident.displayName) q.set("displayName", ident.displayName);
+  // W25c: Linnet's UI is English; pin the embed language instead of letting
+  // EC fall through navigator.languages (this box lists ["en-US","ja"] and
+  // en-US is not an EC catalog key, so the widget rendered Japanese).
+  q.set("lang", "en");
   return `${base}/?${q.toString()}`;
 }
 

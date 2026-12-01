@@ -67,6 +67,11 @@ const GRANTABLE = new Set([
 ]);
 
 export const CALL_MEMBER_EVENT = "m.call.member";
+// The REAL event type for call membership (js-sdk EventType.GroupCallMemberPrefix).
+// "m.call.member" is the content key inside it — W17 conflated the two, so the
+// m.call.member backfill never found anything and EC's roomStateSynced gate
+// (first update_state push) never resolved (W25c deadlock).
+export const GROUP_CALL_MEMBER_EVENT = "org.matrix.msc3401.call.member";
 
 interface WireMessage {
   api?: string;
@@ -87,6 +92,9 @@ export function startWidgetHost(opts: WidgetHostOptions): { stop: () => void } {
     }
   };
   let reqSeq = 0;
+  /** Responses to OUR host-initiated requests route here (the widget's
+   *  transport.reply echoes our envelope, api stays "toWidget"). */
+  const hostPending = new Map<string, (msg: WireMessage) => void>();
   /** Host→widget push (toWidget direction, per PostmessageTransport wire shape). */
   const pushToWidget = (action: string, data: Record<string, unknown>): void => {
     send({ api: "toWidget", widgetId: opts.widgetId, requestId: `linnet-${++reqSeq}`, action, data });
@@ -106,12 +114,22 @@ export function startWidgetHost(opts: WidgetHostOptions): { stop: () => void } {
   const onMessage = (ev: MessageEvent): void => {
     const m = ev.data as WireMessage | null;
     if (!m || typeof m !== "object" || typeof m.action !== "string") return;
-    if (m.api === "toWidget") return; // our own pushes echoed back by the widget as responses
+    // W25c: a message WITH a response payload is either an answer to one of
+    // our host-initiated requests (route to its callback) or loopback noise —
+    // never a request to re-answer (W21 recursion guard preserved).
+    if (m.response !== undefined || m.error !== undefined) {
+      const cb = m.requestId ? hostPending.get(m.requestId) : undefined;
+      if (cb) {
+        hostPending.delete(m.requestId!);
+        cb(m);
+      }
+      return;
+    }
+    if (m.api === "toWidget") return; // our own pushes echoed back by the widget
     // W21 item 10 (prod harness catch #2): a response is the request echoed
     // with `response`/`error` appended. Loopback setups (and sloppily-routed
     // real hosts) redeliver it to US — re-answering our own reply is an
     // infinite synchronous recursion. Only answer REQUESTS.
-    if (m.response !== undefined || m.error !== undefined) return;
     if (!m.api || m.api === "widget_api") {
       // Legacy handshake (pre-fromWidget envelope): both sides use it at start.
       if (m.action === "widget_api_request") {
@@ -141,13 +159,20 @@ export function startWidgetHost(opts: WidgetHostOptions): { stop: () => void } {
         for (const c of given) granted.add(c);
         const union = [...granted];
         respond(m, { updated: union });
-        // Once the widget has negotiated, hand it the current call membership.
-        backfillCallMembers();
+        // W25c: push ALL subscribed state (EC gates startup on the first
+        // update_state, not just call-member events).
+        backfillStateFor(list as string[]);
         return;
       }
 
       case "content_loaded":
         respond(m, {});
+        // W25c (the real "group calls never connect" fix): matrix-widget-api
+        // 1.20's WidgetApi only emits "ready" once the HOST drives
+        // negotiation — element-call's matryoshka client awaits it, so a purely
+        // reactive host deadlocks the iframe on its loading screen forever.
+        // Mirrors ClientWidgetApi: capabilities request → grant → notify.
+        beginCapabilities();
         return;
 
       case "send_event": {
@@ -228,9 +253,6 @@ export function startWidgetHost(opts: WidgetHostOptions): { stop: () => void } {
     }
   };
 
-  const pushState = (type: string, stateKey: string, content: unknown): void => {
-    pushToWidget("update_state", { type, state_key: stateKey, content, room_id: opts.roomId });
-  };
 
   const granted = new Set<string>();
   // Static grants + the MSC2762 event/state_event/message/to_device patterns
@@ -241,21 +263,100 @@ export function startWidgetHost(opts: WidgetHostOptions): { stop: () => void } {
     /^org\.matrix\.msc2762\.(send|receive)\.(state_event|event|message|to_device_message)(:.*)?$/.test(c) ||
     /^org\.matrix\.msc2877\./.test(c);
 
+  /**
+   * W25d: update_state payload per matrix-widget-client/embedded.js —
+   * data.state = array of RAW state events (room_id REQUIRED: the widget
+   * drops entries for other rooms). Prefer MatrixEvent.toJSON(); fall back to
+   * assembling from the accessors (test doubles / older events).
+   */
+  const rawStateEvent = (
+    ev: { getType?: () => string; getStateKey?: () => string; getContent: () => unknown; getSender?: () => string | undefined; toJSON?: () => Record<string, unknown> },
+    type: string,
+    key: string,
+  ): Record<string, unknown> => {
+    if (typeof ev.toJSON === "function") {
+      const raw = ev.toJSON();
+      if (raw && typeof raw === "object" && raw.type) return { room_id: opts.roomId, ...raw };
+    }
+    return {
+      type,
+      state_key: key,
+      content: ev.getContent(),
+      room_id: opts.roomId,
+      ...(ev.getSender ? { sender: ev.getSender() } : {}),
+    };
+  };
+  const pushStateBatch = (entries: Array<Record<string, unknown>>): void => {
+    if (entries.length === 0) return;
+    pushToWidget("update_state", { state: entries });
+  };
+
   const stateEventContent = (ev: { getContent: () => unknown; getStateKey?: () => string }): { content: unknown; key: string } => ({
     content: ev.getContent(),
     key: typeof ev.getStateKey === "function" ? ev.getStateKey() : "",
   });
 
-  const backfillCallMembers = (): void => {
-    const room = opts.client.getRoom(opts.roomId);
-    const evs = (room?.currentState?.getStateEvents?.(CALL_MEMBER_EVENT) ?? []) as unknown as Array<{
-      getContent: () => unknown;
-      getStateKey?: () => string;
-    }>;
-    for (const ev of evs) {
-      const { content, key } = stateEventContent(ev);
-      pushState(CALL_MEMBER_EVENT, key, content);
+  /**
+   * Push current room state for every event type the widget subscribed to
+   * (MSC2762 receive.state_event:<type> capability patterns). EC's
+   * RoomWidgetClient gates startup on receiving at least ONE update_state
+   * action, and its subscription list always includes m.room.create /
+   * m.room.member — so this is what unblocks the call UI (W25c).
+   */
+  const backfillStateFor = (requestedCaps: string[]): void => {
+    const types = new Set<string>();
+    for (const c of requestedCaps) {
+      const m = /^org\.matrix\.msc2762\.receive\.(?:state_event|event|message):([^#*]+)/.exec(c);
+      if (m) types.add(m[1]);
     }
+    types.add(GROUP_CALL_MEMBER_EVENT);
+    types.add(CALL_MEMBER_EVENT); // legacy spelling, for widgets keyed the old way
+    const room = opts.client.getRoom(opts.roomId);
+    const entries: Array<Record<string, unknown>> = [];
+    for (const type of types) {
+      const evs = (room?.currentState?.getStateEvents?.(type) ?? []) as unknown as Array<{
+        getType?: () => string;
+        getContent: () => unknown;
+        getStateKey?: () => string;
+        getSender?: () => string | undefined;
+        toJSON?: () => Record<string, unknown>;
+      }>;
+      for (const ev of evs) {
+        const { content, key } = stateEventContent(ev);
+        entries.push(rawStateEvent(ev, type, key));
+      }
+    }
+    pushStateBatch(entries);
+  };
+
+  // W25c: host-driven capability negotiation (see content_loaded case).
+  // Retries cover the race where our request lands before the widget's
+  // transport.start() has registered its listener (early pushes are lost).
+  let capsStarted = false;
+  const capsTimers: ReturnType<typeof setTimeout>[] = [];
+  const beginCapabilities = (): void => {
+    const ask = (): void => {
+      const rid = `linnet-caps-${++reqSeq}`;
+      hostPending.set(rid, (resp) => {
+        if (resp.error) return; // widget-initiated negotiation already finished
+        const data = (resp.response ?? {}) as { capabilities?: unknown };
+        const requested = Array.isArray(data.capabilities)
+          ? (data.capabilities.filter((c) => typeof c === "string") as string[])
+          : [];
+        const given = requested.filter(isGrantable);
+        for (const c of given) granted.add(c);
+        // notify_capabilities: what Element sends after validating; the widget
+        // (MSC2871 not advertised) may already be ready — the notify is an
+        // acked no-op then, and the grant is recorded for our replies anyway.
+        pushToWidget("notify_capabilities", { requested, approved: [...granted] });
+        backfillStateFor(requested);
+      });
+      send({ api: "toWidget", widgetId: opts.widgetId, requestId: rid, action: "capabilities", data: {} });
+    };
+    if (capsStarted) return;
+    capsStarted = true;
+    ask();
+    capsTimers.push(setTimeout(ask, 4000), setTimeout(ask, 9000));
   };
 
   // Live m.call.member changes → update_state pushes (remote joins/leaves).
@@ -263,9 +364,9 @@ export function startWidgetHost(opts: WidgetHostOptions): { stop: () => void } {
     if (state && state.roomId && state.roomId !== opts.roomId) return;
     const ev = event as { getType?: () => string; getContent: () => unknown; getStateKey?: () => string };
     try {
-      if (ev.getType?.() === CALL_MEMBER_EVENT) {
+      if (ev.getType?.() === GROUP_CALL_MEMBER_EVENT || ev.getType?.() === CALL_MEMBER_EVENT) {
         const { content, key } = stateEventContent(ev);
-        pushState(CALL_MEMBER_EVENT, key, content);
+        pushStateBatch([rawStateEvent(ev as never, ev.getType!(), key)]);
       }
     } catch {
       /* malformed event — ignore */
@@ -280,6 +381,8 @@ export function startWidgetHost(opts: WidgetHostOptions): { stop: () => void } {
   send(hs);
   return {
     stop: () => {
+      for (const t of capsTimers) clearTimeout(t);
+      hostPending.clear();
       window.removeEventListener("message", onMessage);
       try {
         opts.client.off(RoomStateEvent.Events, onRoomState as never);

@@ -370,7 +370,7 @@ export function RoomView({ client, roomId, registry, undoGraceMs = 3000 }: RoomV
 
   return (
     <main
-      className={`roomview${openThread || settingsOpen || pinnedOpen || searchOpen ? " panel-open" : ""}`}
+      className={`roomview${groupOpen || openThread || settingsOpen || pinnedOpen || searchOpen ? " panel-open" : ""}`}
       data-testid="roomview"
     >
       <header className="room-header">
@@ -479,9 +479,6 @@ export function RoomView({ client, roomId, registry, undoGraceMs = 3000 }: RoomV
         </div>
       </header>
 
-      {groupOpen && (
-        <GroupCallStage client={client} roomId={roomId} onClose={() => setGroupOpen(false)} />
-      )}
       {reportFor && (
         <div className="explore-scrim" role="presentation" onClick={() => setReportFor(null)}>
           <section className="report-dialog" role="dialog" aria-label="Report message" onClick={(e) => e.stopPropagation()} data-testid="report-dialog">
@@ -771,6 +768,9 @@ export function RoomView({ client, roomId, registry, undoGraceMs = 3000 }: RoomV
         myUserId={myUserId}
       />
       </div>
+      {groupOpen && (
+        <GroupCallStage client={client} roomId={roomId} onClose={() => setGroupOpen(false)} />
+      )}
       {secOpen && (
         <SecuritySheet client={client} adapter={prodAdapter} onClose={() => setSecOpen(false)} />
       )}
